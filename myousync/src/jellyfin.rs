@@ -1,17 +1,16 @@
-use std::path::{Path, PathBuf};
+use std::{collections::HashMap, path::PathBuf};
 
 use crate::{
     MsJellyfin, MsState,
-    dbdata::{DB, JellyItemId, JellyPlaylistId, YoutubePlaylistId},
-    musicfiles,
+    dbdata::{DB, PlaylistConfig},
     net::CLIENT,
+    playlist_sync::{self, PlaylistTarget},
 };
 use gethostname::gethostname;
-use log::{debug, error, info, warn};
+use log::{debug, error};
 use rand::distr::{Alphanumeric, SampleString};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -20,8 +19,6 @@ pub enum JellyError {
     ConnectionError(#[from] reqwest::Error),
     #[error("Auth failed: {0}")]
     AuthFailure(String),
-    #[error("unknown jellyfin error")]
-    Unknown,
 }
 
 const JELLY_AUTH_KEY: &str = "jelly_auth";
@@ -40,111 +37,10 @@ pub async fn sync_all(s: &MsState) {
         }
     };
 
-    let unsynced = DB.get_jellyfin_unsynced(None);
-    if unsynced.is_empty() {
-        debug!("Nothing to sync with jellyfin");
-        return;
-    }
-
-    if unsynced.iter().any(|item| item.jelly_id.is_none()) {
-        debug!("Found unsynce jelly items");
-
-        let sync_data = match get_jellyfin_full_data(&jelly_ctx, jelly_config).await {
-            Ok(res) => res,
-            Err(err) => {
-                warn!("Failed to fetch full data: {err}");
-                return;
-            }
-        };
-        let sync_map: HashMap<&Path, &JellyItemId> = sync_data
-            .iter()
-            .map(|j| (Path::new(&j.path), &j.id))
-            .collect();
-
-        let mut cache = s.file_cache.lock().unwrap();
-        musicfiles::rebuild_cache(s, &mut cache);
-
-        for item in unsynced.iter().filter(|item| item.jelly_id.is_none()) {
-            let Some(mut file_path) = cache.lookup.get(&item.video_id) else {
-                warn!("Could not find {} locally, but should exist", item.video_id);
-                continue;
-            };
-
-            let mut tmp_path = PathBuf::new();
-            if let Some(rewrite) = &jelly_config.rewrite_path {
-                if let Ok(p) = file_path.strip_prefix(&rewrite.from) {
-                    tmp_path.push(&rewrite.to);
-                    tmp_path.push(p);
-                    file_path = &tmp_path;
-                }
-            }
-
-            if let Some(jelly_id) = sync_map.get(file_path.as_path()) {
-                DB.set_jellyfin_id(&item.video_id, jelly_id);
-            } else {
-                debug!(
-                    "Didn't find {} at {} yet",
-                    &item.video_id,
-                    file_path.display()
-                );
-            }
-        }
-        drop(cache);
-    }
-
-    let check_playlists: HashSet<&YoutubePlaylistId> =
-        unsynced.iter().map(|i| &i.playlist_id).collect();
-
-    debug!("Affected playlists: {check_playlists:?}");
-
-    let lists = DB.get_playlist_config();
-    for list in lists {
-        if !list.enabled {
-            debug!("Playlist {} not enabled", &list.playlist_id);
-            continue;
-        }
-
-        let Some(jelly_playlist_id) = list.jelly_playlist_id else {
-            debug!(
-                "Playlist {} has no jellyfin playlist associated",
-                &list.playlist_id
-            );
-            continue;
-        };
-
-        if !check_playlists.contains(&list.playlist_id) {
-            debug!("Playlist {} has no new items", &list.playlist_id);
-            continue;
-        }
-
-        debug!(
-            "Updating playlist {} to jellyfin {}",
-            &list.playlist_id, &jelly_playlist_id
-        );
-
-        let ordered_jelly_ids = DB.get_jellyfin_playlist_item_ids(&list.playlist_id);
-
-        let res = jellyfin_update_playlist(
-            &jelly_ctx,
-            jelly_config,
-            jelly_playlist_id,
-            JellyfinUpdatePlaylistRequest {
-                ids: Some(ordered_jelly_ids),
-                ..Default::default()
-            },
-        )
-        .await;
-
-        if let Err(jelly_err) = res {
-            error!("Error while updating playlist: {jelly_err}");
-            continue;
-        }
-
-        DB.set_jellyfin_items_to_synced(&list.playlist_id);
-    }
+    playlist_sync::sync(s, &jelly_ctx, jelly_config.rewrite_path.as_ref()).await;
 }
 
-async fn login_jellyfin(jelly_config: &MsJellyfin) -> Result<JellyfinContext, JellyError> {
+async fn login_jellyfin(jelly_config: &MsJellyfin) -> Result<JellyfinContext<'_>, JellyError> {
     if let Some(existing_auth) = login_jellyfin_wit_existing_data(jelly_config).await {
         return Ok(existing_auth);
     }
@@ -174,10 +70,15 @@ async fn login_jellyfin(jelly_config: &MsJellyfin) -> Result<JellyfinContext, Je
 
     let auth_header = get_auth_header(Some(&response));
 
-    Ok(JellyfinContext { auth_header })
+    Ok(JellyfinContext {
+        config: jelly_config,
+        auth_header,
+    })
 }
 
-async fn login_jellyfin_wit_existing_data(jelly_config: &MsJellyfin) -> Option<JellyfinContext> {
+async fn login_jellyfin_wit_existing_data(
+    jelly_config: &MsJellyfin,
+) -> Option<JellyfinContext<'_>> {
     let existing_auth = DB.get_key(JELLY_AUTH_KEY)?;
     let Ok(existing_auth) = serde_json::from_str::<JellyfinAuthResponse>(&existing_auth) else {
         debug!("Could not deserialize old jelly auth data");
@@ -216,64 +117,89 @@ async fn login_jellyfin_wit_existing_data(jelly_config: &MsJellyfin) -> Option<J
     };
 
     debug!("Found valid jelly login data");
-    Some(JellyfinContext { auth_header })
+    Some(JellyfinContext {
+        config: jelly_config,
+        auth_header,
+    })
 }
 
-async fn get_jellyfin_full_data(
-    ctx: &JellyfinContext,
-    jelly_config: &MsJellyfin,
-) -> Result<Vec<JellyfinItem>, JellyError> {
-    let url = format!("{}/Items", jelly_config.server);
+impl PlaylistTarget for JellyfinContext<'_> {
+    const NAME: &'static str = "Jellyfin";
 
-    let request = CLIENT
-        .get(&url)
-        .query(&[
-            ("includeItemTypes", "Audio"),
-            ("fields", "Path"),
-            ("parentId", &jelly_config.collection),
-            ("recursive", "true"),
-            ("enableImages", "false"),
-            ("filters", "IsNotFolder"),
-            ("locationType", "FileSystem"),
-        ])
-        .header("Authorization", &ctx.auth_header)
-        .send()
-        .await?;
-
-    let status = request.status();
-    if !status.is_success() {
-        let response = request.text().await?;
-        info!("Failed to get full sync. Status: {status}, Response: {response}");
-        return Err(JellyError::Unknown);
+    fn target_playlist(conf: &PlaylistConfig) -> Option<&str> {
+        conf.jelly_playlist_id.as_ref().map(AsRef::as_ref)
     }
 
-    let response = request.json::<JellyfinItemResponse>().await?;
+    async fn library(&self) -> anyhow::Result<HashMap<PathBuf, String>> {
+        let items = self
+            .get_items(
+                "/Items",
+                &[
+                    ("includeItemTypes", "Audio"),
+                    ("fields", "Path"),
+                    ("parentId", &self.config.collection),
+                    ("recursive", "true"),
+                    ("enableImages", "false"),
+                    ("filters", "IsNotFolder"),
+                    ("locationType", "FileSystem"),
+                ],
+            )
+            .await?;
+        Ok(items
+            .into_iter()
+            .filter_map(|i| Some((PathBuf::from(i.path?), i.id)))
+            .collect())
+    }
 
-    Ok(response.items)
+    async fn playlist_items(&self, playlist_id: &str) -> anyhow::Result<Vec<String>> {
+        let items = self
+            .get_items(
+                &format!("/Playlists/{playlist_id}/Items"),
+                &[("enableImages", "false"), ("enableUserData", "false")],
+            )
+            .await?;
+        Ok(items.into_iter().map(|i| i.id).collect())
+    }
+
+    async fn replace_playlist(&self, playlist_id: &str, items: &[String]) -> anyhow::Result<()> {
+        let url = format!("{}/Playlists/{playlist_id}", self.config.server);
+        let request = CLIENT
+            .post(&url)
+            .json(&JellyfinUpdatePlaylistRequest { ids: items })
+            .header("Authorization", &self.auth_header)
+            .send()
+            .await?;
+
+        let status = request.status();
+        if !status.is_success() {
+            let response = request.text().await?;
+            anyhow::bail!("status {status}: {response}");
+        }
+        Ok(())
+    }
 }
 
-async fn jellyfin_update_playlist(
-    ctx: &JellyfinContext,
-    jelly_config: &MsJellyfin,
-    jelly_playlist_id: JellyPlaylistId,
-    jelly_update: JellyfinUpdatePlaylistRequest,
-) -> Result<(), JellyError> {
-    let url = format!("{}/Playlists/{}", jelly_config.server, jelly_playlist_id);
+impl JellyfinContext<'_> {
+    async fn get_items(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> anyhow::Result<Vec<JellyfinItem>> {
+        let url = format!("{}{path}", self.config.server);
+        let request = CLIENT
+            .get(&url)
+            .query(query)
+            .header("Authorization", &self.auth_header)
+            .send()
+            .await?;
 
-    let request = CLIENT
-        .post(&url)
-        .json(&jelly_update)
-        .header("Authorization", &ctx.auth_header)
-        .send()
-        .await?;
-
-    if !request.status().is_success() {
-        let response = request.text().await?;
-        error!("Failed to update playlist {jelly_playlist_id}: {response}");
-        return Err(JellyError::Unknown);
+        let status = request.status();
+        if !status.is_success() {
+            let response = request.text().await?;
+            anyhow::bail!("GET {path} status {status}: {response}");
+        }
+        Ok(request.json::<JellyfinItemResponse>().await?.items)
     }
-
-    Ok(())
 }
 
 fn get_auth_header(auth_data: Option<&JellyfinAuthResponse>) -> String {
@@ -317,8 +243,9 @@ fn build_auth_header(params: &[(&str, &str)]) -> String {
     auth_builder
 }
 
-struct JellyfinContext {
-    pub auth_header: String,
+struct JellyfinContext<'a> {
+    config: &'a MsJellyfin,
+    auth_header: String,
 }
 
 // /Items
@@ -332,19 +259,16 @@ struct JellyfinItemResponse {
 #[derive(Deserialize)]
 #[serde(rename_all(deserialize = "PascalCase"))]
 struct JellyfinItem {
-    pub id: JellyItemId,
-    pub path: String,
+    pub id: String,
+    pub path: Option<String>,
 }
 
 // Update Playlist
 
-#[derive(Serialize, Default)]
-#[serde(rename_all(deserialize = "PascalCase"))]
-struct JellyfinUpdatePlaylistRequest {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ids: Option<Vec<String>>,
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct JellyfinUpdatePlaylistRequest<'a> {
+    pub ids: &'a [String],
 }
 
 // /AuthenticateByName

@@ -102,7 +102,6 @@ macro_rules! SqlEnum {
 ValueId!(YoutubePlaylistId);
 ValueId!(YoutubeVideoId);
 ValueId!(JellyPlaylistId);
-ValueId!(JellyItemId);
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct UserData {
@@ -148,18 +147,6 @@ pub struct PlaylistItem {
     pub title: String,
     pub artist: String,
     pub position: u32,
-    #[expect(dead_code)]
-    pub jelly_status: JellyStatus,
-}
-
-pub struct JellySyncStatus {
-    pub playlist_id: YoutubePlaylistId,
-    pub video_id: YoutubeVideoId,
-    #[expect(dead_code)]
-    pub fetch_status: FetchStatus,
-    #[expect(dead_code)]
-    pub jelly_status: JellyStatus,
-    pub jelly_id: Option<JellyItemId>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -173,7 +160,6 @@ pub struct VideoStatus {
     pub last_error: Option<String>,
     pub override_query: Option<BrainzMultiSearch>,
     pub override_result: Option<BrainzMetadata>,
-    pub jelly_id: Option<JellyItemId>,
 }
 
 impl VideoStatus {
@@ -188,7 +174,6 @@ impl VideoStatus {
             last_error: None,
             override_query: None,
             override_result: None,
-            jelly_id: None,
         }
     }
 
@@ -226,26 +211,6 @@ impl TryFrom<i64> for FetchStatus {
             3 => Ok(Self::BrainzError),
             4 => Ok(Self::Categorized),
             5 => Ok(Self::Disabled),
-            _ => Err(()),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
-pub enum JellyStatus {
-    #[default]
-    NotSynced = 0,
-    Synced,
-}
-
-SqlEnum!(JellyStatus);
-impl TryFrom<i64> for JellyStatus {
-    type Error = ();
-
-    fn try_from(value: i64) -> Result<Self, Self::Error> {
-        match value {
-            0 => Ok(Self::NotSynced),
-            1 => Ok(Self::Synced),
             _ => Err(()),
         }
     }

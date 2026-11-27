@@ -15,6 +15,7 @@ mod jellyfin;
 mod minicli;
 mod musicfiles;
 mod net;
+mod playlist_sync;
 mod util;
 mod yt_api;
 mod ytdlp;

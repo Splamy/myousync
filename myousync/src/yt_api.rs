@@ -5,7 +5,7 @@ use std::{
 
 use crate::{
     MsConfig,
-    dbdata::{AuthData, DB, JellyStatus, Playlist, PlaylistItem, YoutubePlaylistId},
+    dbdata::{AuthData, DB, Playlist, PlaylistItem, YoutubePlaylistId},
     net::CLIENT,
 };
 use log::{debug, info};
@@ -268,7 +268,6 @@ fn drain_to(items: &mut Vec<PlaylistItem>, response: YtPlaylistItemsResponse) {
             title: mem::take(&mut item.snippet.title),
             artist,
             position: index as u32,
-            jelly_status: JellyStatus::NotSynced,
         });
     }
 }

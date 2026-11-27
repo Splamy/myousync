@@ -15,7 +15,7 @@ pub use models::*;
 pub use sql_system_time::SqlSystemTime;
 
 pub static DB: LazyLock<DbState> = LazyLock::new(|| DbState::new());
-const DB_VERSION: u32 = 2;
+const DB_VERSION: u32 = 3;
 
 pub struct DbState {
     conn: Mutex<Connection>,
@@ -59,7 +59,6 @@ impl DbState {
                 title TEXT NOT NULL,
                 artist TEXT NOT NULL,
                 position INTEGER NOT NULL,
-                jelly_status INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (playlist_id, video_id),
                 FOREIGN KEY (playlist_id) REFERENCES playlists(playlist_id) ON DELETE CASCADE
             );
@@ -77,8 +76,7 @@ impl DbState {
                 last_result TEXT DEFAULT NULL,
                 override_query TEXT DEFAULT NULL,
                 override_result TEXT DEFAULT NULL,
-                last_error TEXT DEFAULT NULL,
-                jelly_id TEXT DEFAULT NULL
+                last_error TEXT DEFAULT NULL
             );
             CREATE TABLE IF NOT EXISTS users (
                 username TEXT PRIMARY KEY NOT NULL,
@@ -131,6 +129,17 @@ impl DbState {
                 "DELETE FROM users",
                 "ALTER TABLE users DROP COLUMN password",
                 "ALTER TABLE users ADD COLUMN password TEXT NOT NULL DEFAULT ''",
+            ]);
+            Self::set_key_with_con(con, "version", &new_ver.to_string());
+        }
+        if new_ver == 2 {
+            new_ver = 3;
+            let con = &state.conn.lock().unwrap();
+
+            // Playlist sync now diffs against the server instead of tracking state.
+            con.run_all(&[
+                "ALTER TABLE playlist_items DROP COLUMN jelly_status",
+                "ALTER TABLE status DROP COLUMN jelly_id",
             ]);
             Self::set_key_with_con(con, "version", &new_ver.to_string());
         }
@@ -225,7 +234,7 @@ impl DbState {
 
         let mut stmt = conn
             .prepare(
-                "SELECT video_id, title, artist, position, jelly_status FROM playlist_items WHERE playlist_id = ?1",
+                "SELECT video_id, title, artist, position FROM playlist_items WHERE playlist_id = ?1",
             )
             .unwrap();
 
@@ -236,7 +245,6 @@ impl DbState {
                     title: row.get("title")?,
                     artist: row.get("artist")?,
                     position: row.get("position")?,
-                    jelly_status: row.get("jelly_status")?,
                 })
             })
             .unwrap()
@@ -418,7 +426,6 @@ impl DbState {
             override_result: row
                 .get::<_, Option<String>>("override_result")?
                 .map(|s| serde_json::from_str(&s).unwrap()),
-            jelly_id: row.get("jelly_id")?,
         })
     }
 
@@ -430,10 +437,10 @@ impl DbState {
     fn set_full_track_status_internal(conn: &Connection, status: &VideoStatus) {
         conn
             .execute(
-                "INSERT INTO status (video_id, last_update, fetch_time, fetch_status, last_query, last_result, override_query, override_result, last_error, jelly_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                "INSERT INTO status (video_id, last_update, fetch_time, fetch_status, last_query, last_result, override_query, override_result, last_error)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(video_id)
-                 DO UPDATE SET last_update = ?2, fetch_time = ?3, fetch_status = ?4, last_query = ?5, last_result = ?6, override_query = ?7, override_result = ?8, last_error = ?9, jelly_id = ?10",
+                 DO UPDATE SET last_update = ?2, fetch_time = ?3, fetch_status = ?4, last_query = ?5, last_result = ?6, override_query = ?7, override_result = ?8, last_error = ?9",
                 (
                     &status.video_id,
                     status.last_update,
@@ -444,7 +451,6 @@ impl DbState {
                     status.override_query.as_ref().map(|q| serde_json::to_string(q).unwrap()),
                     status.override_result.as_ref().map(|r| serde_json::to_string(r).unwrap()),
                     status.last_error.as_ref(),
-                    status.jelly_id.as_ref()
                 )
             )
             .unwrap();
@@ -482,92 +488,6 @@ impl DbState {
                 "INSERT INTO brainz (query, fetch_time, data) VALUES (?1, ?2, ?3) ON CONFLICT(query) DO UPDATE SET fetch_time = ?2, data = ?3",
                 (&query, SqlSystemTime::now(), &data))
             .unwrap();
-    }
-
-    // Jellyfin
-
-    pub fn get_jellyfin_unsynced(&self, has_jid: Option<bool>) -> Vec<JellySyncStatus> {
-        let conn = self.conn.lock().unwrap();
-
-        let mut query: String = "
-            SELECT i.playlist_id, i.jelly_status, i.video_id, s.fetch_status, s.jelly_id
-            FROM playlist_config p
-            LEFT JOIN playlist_items i on p.playlist_id  = i.playlist_id 
-            LEFT JOIN status s on s.video_id = i.video_id
-            WHERE p.enabled <> 0 
-            AND p.jelly_playlist_id IS NOT NULL
-            AND i.jelly_status <> 1
-            AND s.fetch_status = 4
-            "
-        .into();
-
-        if let Some(has_jid) = has_jid {
-            query.push_str(if has_jid {
-                " AND s.jelly_id IS NOT NULL"
-            } else {
-                " AND s.jelly_id IS NULL"
-            });
-        }
-
-        let mut stmt = conn.prepare(&query).unwrap();
-
-        let rows = stmt
-            .query_map([], |row| {
-                Ok(JellySyncStatus {
-                    playlist_id: row.get("playlist_id")?,
-                    video_id: row.get("video_id")?,
-                    fetch_status: row.get("fetch_status")?,
-                    jelly_status: row.get("jelly_status")?,
-                    jelly_id: row.get("jelly_id")?,
-                })
-            })
-            .unwrap()
-            .map(|r| r.unwrap());
-
-        rows.collect()
-    }
-
-    pub fn get_jellyfin_playlist_item_ids(
-        &self,
-        youtube_playlist_id: &YoutubePlaylistId,
-    ) -> Vec<String> {
-        self.all(
-            "
-            SELECT s.jelly_id
-            FROM playlist_items i
-            LEFT JOIN status s on s.video_id = i.video_id
-            WHERE i.playlist_id = ?1
-            AND s.jelly_id IS NOT NULL
-            ORDER BY i.position ASC
-            ",
-            (youtube_playlist_id,),
-        )
-    }
-
-    pub fn set_jellyfin_items_to_synced(&self, youtube_playlist_id: &YoutubePlaylistId) {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "
-            UPDATE playlist_items
-            SET jelly_status = 1
-            FROM status WHERE status.video_id = playlist_items.video_id
-            AND playlist_id = ?1
-            AND jelly_id IS NOT NULL
-            ",
-            (youtube_playlist_id,),
-        )
-        .unwrap();
-    }
-
-    pub fn set_jellyfin_id(&self, video_id: &YoutubeVideoId, jelly_id: &JellyItemId) -> bool {
-        let conn = self.conn.lock().unwrap();
-        let count = conn
-            .execute(
-                "UPDATE status SET jelly_id = ?1 WHERE video_id = ?2",
-                (jelly_id, video_id),
-            )
-            .unwrap();
-        count > 0
     }
 
     // User
