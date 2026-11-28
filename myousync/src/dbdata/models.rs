@@ -116,7 +116,7 @@ pub struct AuthData {
     pub expires_at: SqlSystemTime,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct PlaylistConfig {
     pub playlist_id: YoutubePlaylistId,
     pub jelly_playlist_id: Option<JellyPlaylistId>,

@@ -26,6 +26,7 @@
 		Dialog,
 	} from "svelte-ux";
 	import AuthForm from "$lib/AuthForm.svelte";
+	import Playlists from "$lib/Playlists.svelte";
 	import { AUTH } from "$lib/auth";
 	import { mdiClose } from "@mdi/js";
 
@@ -110,6 +111,10 @@
 
 		return rlist;
 	});
+
+	const pageFromHash = () =>
+		location.hash === "#playlists" ? "playlists" : "videos";
+	let page = $state(pageFromHash());
 
 	let connected = $state(ConState.Disconnected);
 	let ws: WebSocket | undefined;
@@ -209,6 +214,9 @@
 	onMount(() => {
 		tryConnectWs();
 
+		const onHash = () => (page = pageFromHash());
+		window.addEventListener("hashchange", onHash);
+
 		let interval = setInterval(() => {
 			if (connected === ConState.Disconnected) {
 				tryConnectWs();
@@ -217,6 +225,7 @@
 
 		return () => {
 			clearInterval(interval);
+			window.removeEventListener("hashchange", onHash);
 		};
 	});
 
@@ -231,7 +240,7 @@
 	classes={{ nav: "bg-surface-300 pr-4" }}
 >
 	<svelte:fragment slot="nav">
-		<div class="pt-4 pl-4 grid gap-3">
+		<div class="pt-4 pl-4 grid gap-3" class:hidden={page !== "videos"}>
 			<TextField
 				bind:value={show_filter}
 				label="Filter"
@@ -314,7 +323,17 @@
 			/>
 		{/if}
 
-		<div slot="actions">
+		<div slot="actions" class="flex gap-2 items-center">
+			<Button
+				href="#videos"
+				variant={page === "videos" ? "fill-light" : "default"}
+				>Videos</Button
+			>
+			<Button
+				href="#playlists"
+				variant={page === "playlists" ? "fill-light" : "default"}
+				>Playlists</Button
+			>
 			<ThemeSelect />
 		</div>
 	</AppBar>
@@ -324,6 +343,8 @@
 			<div class="flex justify-center items-center pt-8">
 				<AuthForm />
 			</div>
+		{:else if page === "playlists"}
+			<Playlists />
 		{:else}
 			<div class="p-4 flex gap-4 flex-col">
 				{#each sorted_videos as video (video.video_id)}

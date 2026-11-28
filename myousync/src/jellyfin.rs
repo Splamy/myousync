@@ -141,7 +141,8 @@ impl PlaylistTarget for JellyfinContext<'_> {
                     ("recursive", "true"),
                     ("enableImages", "false"),
                     ("filters", "IsNotFolder"),
-                    ("locationType", "FileSystem"),
+                    ("locationTypes", "FileSystem"),
+                    ("enableTotalRecordCount", "false"),
                 ],
             )
             .await?;
@@ -291,4 +292,38 @@ struct JellyfinAuthResponse {
 #[serde(rename_all(serialize = "PascalCase", deserialize = "PascalCase"))]
 struct JellyfinAuthUser {
     pub id: String,
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    // Shapes checked against the Jellyfin 12.4.0 OpenAPI spec.
+
+    #[test]
+    fn update_playlist_request_matches_dto() {
+        let ids = ["a".to_string(), "b".to_string()];
+        let json = serde_json::to_string(&JellyfinUpdatePlaylistRequest { ids: &ids }).unwrap();
+        // UpdatePlaylistDto has additionalProperties: false and Name/Users/IsPublic must stay absent.
+        assert_eq!(json, r#"{"Ids":["a","b"]}"#);
+    }
+
+    #[test]
+    fn item_query_result_parses_with_and_without_path() {
+        let json = r#"{"Items":[{"Id":"1","Path":"/m/a.mp3","Name":"A"},{"Id":"2"}],"TotalRecordCount":2,"StartIndex":0}"#;
+        let res: JellyfinItemResponse = serde_json::from_str(json).unwrap();
+        assert_eq!(res.items[0].id, "1");
+        assert_eq!(res.items[0].path.as_deref(), Some("/m/a.mp3"));
+        assert_eq!(res.items[1].path, None);
+    }
+
+    #[test]
+    fn auth_request_matches_dto() {
+        let json = serde_json::to_string(&JellyfinAuthRequest {
+            username: "u".into(),
+            pw: "p".into(),
+        })
+        .unwrap();
+        assert_eq!(json, r#"{"Username":"u","Pw":"p"}"#);
+    }
 }

@@ -43,7 +43,7 @@ use axum::{
     response::IntoResponse,
 };
 use brainz::{BrainzMetadata, BrainzMultiSearch};
-use dbdata::{FetchStatus, VideoStatus, YoutubeVideoId};
+use dbdata::{FetchStatus, PlaylistConfig, VideoStatus, YoutubePlaylistId, YoutubeVideoId};
 use duration_str::deserialize_duration;
 use log::{debug, error, info, warn};
 use minicli::{CliResult, process_args};
@@ -258,6 +258,34 @@ async fn run_server(s: &MsState) {
             })
             .layer(cors_layer.clone()), //.layer(middleware::from_fn(auth::auth)),
         )
+        .route(
+            "/playlists",
+            axum::routing::get(async || Json(dbdata::DB.get_playlist_config()))
+                .layer(cors_layer.clone())
+                .layer(middleware::from_fn(auth::auth)),
+        )
+        .route(
+            "/playlists/{playlist}",
+            axum::routing::post(
+                async |Path(old_id): Path<YoutubePlaylistId>, Json(conf): Json<PlaylistConfig>| {
+                    let conf = clean_playlist_config(&conf)?;
+                    dbdata::DB.rename_playlist_config(&old_id, &conf);
+                    MsState::trigger_sync();
+                    MsState::trigger_jellyfin_sync();
+                    Ok::<_, (StatusCode, String)>(Json(conf))
+                },
+            )
+            .layer(cors_layer.clone())
+            .layer(middleware::from_fn(auth::auth)),
+        )
+        .route(
+            "/playlists/{playlist}/delete",
+            axum::routing::post(async |Path(id): Path<YoutubePlaylistId>| {
+                dbdata::DB.delete_playlist_config(&id);
+            })
+            .layer(cors_layer.clone())
+            .layer(middleware::from_fn(auth::auth)),
+        )
         .route("/ws", axum::routing::get(ws_handler))
         .fallback_service(ServeDir::new(&s.config.web.path));
 
@@ -272,6 +300,35 @@ async fn run_server(s: &MsState) {
             .replace("0.0.0.0", "localhost")
     );
     axum::serve(listener, app).await.unwrap();
+}
+
+/// Ids end up in YouTube/Jellyfin URL paths, so only allow plain id characters.
+fn clean_playlist_config(conf: &PlaylistConfig) -> Result<PlaylistConfig, (StatusCode, String)> {
+    fn valid(id: &str) -> bool {
+        !id.is_empty()
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    }
+    let playlist_id = conf.playlist_id.as_ref().trim();
+    if !valid(playlist_id) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Invalid YouTube playlist id".into(),
+        ));
+    }
+    let jelly_playlist_id = norm_string(conf.jelly_playlist_id.as_ref().map(AsRef::as_ref));
+    if jelly_playlist_id.as_deref().is_some_and(|j| !valid(j)) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Invalid Jellyfin playlist id".into(),
+        ));
+    }
+    Ok(PlaylistConfig {
+        playlist_id: playlist_id.to_string().into(),
+        jelly_playlist_id: jelly_playlist_id.map(Into::into),
+        enabled: conf.enabled,
+    })
 }
 
 fn norm_string(s: Option<&str>) -> Option<String> {
@@ -404,7 +461,7 @@ async fn sync_all(s: &MsState) {
     let playlist_configs = dbdata::DB.get_playlist_config();
     let all_ids = dbdata::DB.get_all_ids().into_iter().collect::<HashSet<_>>();
 
-    for playlist_config in &playlist_configs {
+    for playlist_config in playlist_configs.iter().filter(|c| c.enabled) {
         let playlist_id = &playlist_config.playlist_id;
         info!("Syncing {playlist_id}");
         match yt_api::get_playlist(s.config, playlist_id).await {
@@ -761,5 +818,9 @@ impl MsState {
 
     pub fn trigger_sync() {
         _ = TRIGGER_PLAYLIST_SYNC.send(());
+    }
+
+    pub fn trigger_jellyfin_sync() {
+        _ = TRIGGER_JELLYFIN_SYNC.send(());
     }
 }

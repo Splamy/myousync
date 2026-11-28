@@ -203,6 +203,32 @@ impl DbState {
         .unwrap();
     }
 
+    /// Replaces the config stored under `old_id` with `playlist_config` (which may use a new id).
+    pub fn rename_playlist_config(
+        &self,
+        old_id: &YoutubePlaylistId,
+        playlist_config: &PlaylistConfig,
+    ) {
+        let conn = self.conn.lock().unwrap();
+        let tx = conn.unchecked_transaction().unwrap();
+        tx.execute(
+            "DELETE FROM playlist_config WHERE playlist_id = ?1",
+            (old_id,),
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO playlist_config (playlist_id, jelly_playlist_id, enabled) VALUES (?1, ?2, ?3)
+             ON CONFLICT(playlist_id) DO UPDATE SET jelly_playlist_id = ?2, enabled = ?3",
+            (
+                &playlist_config.playlist_id,
+                &playlist_config.jelly_playlist_id,
+                playlist_config.enabled,
+            ),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
     pub fn delete_playlist_config(&self, playlist_id: &YoutubePlaylistId) {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -606,6 +632,31 @@ mod test {
         db.set_key("hi", "ho");
         let res = db.get_key("hi");
         assert_eq!(res, Some("ho".to_string()));
+    }
+
+    #[test]
+    fn test_playlist_config_add_rename_delete() {
+        let db = DbState::new_at(":memory:");
+        let mut conf = PlaylistConfig::new("yt1".to_string().into());
+        conf.jelly_playlist_id = Some("j1".into());
+        db.add_playlist_config(&conf);
+        assert_eq!(db.get_playlist_config(), [conf]);
+
+        // Edit in place.
+        let mut edited = PlaylistConfig::new("yt1".to_string().into());
+        edited.enabled = false;
+        db.rename_playlist_config(&"yt1".to_string().into(), &edited);
+        assert_eq!(db.get_playlist_config(), [edited]);
+
+        // Change the youtube id: old row gone, settings kept.
+        let mut renamed = PlaylistConfig::new("yt2".to_string().into());
+        renamed.jelly_playlist_id = Some("j2".into());
+        renamed.enabled = false;
+        db.rename_playlist_config(&"yt1".to_string().into(), &renamed);
+        assert_eq!(db.get_playlist_config(), [renamed]);
+
+        db.delete_playlist_config(&"yt2".to_string().into());
+        assert!(db.get_playlist_config().is_empty());
     }
 
     #[test]

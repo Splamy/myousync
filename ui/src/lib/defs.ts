@@ -50,3 +50,9 @@ export function BrainzMultiSearch_contains(data: BrainzMultiSearch, text: string
 	if (data.album && data.album.toLowerCase().includes(text)) return true;
 	return false;
 }
+
+export interface PlaylistConfig {
+	playlist_id: string;
+	jelly_playlist_id?: string | null;
+	enabled: boolean;
+}
