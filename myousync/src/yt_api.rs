@@ -204,6 +204,8 @@ pub async fn get_playlist(
         if cached_playlist.etag == response.etag
             && cached_playlist.total_results == page_info.total_results
             && cached_playlist.items.len() == page_info.total_results as usize
+            // Playlists cached before titles were stored need one full refetch.
+            && cached_playlist.title.is_some()
         {
             debug!("Found cached playlist by etag");
             DB.update_playlist_fetch_time(playlist_id, SystemTime::now());
@@ -213,10 +215,13 @@ pub async fn get_playlist(
 
     debug!("Creating new playlist");
 
+    let title = get_playlist_title(&auth, playlist_id).await?;
+
     let mut playlist = Playlist {
         playlist_id: playlist_id.clone(),
         fetch_time: SystemTime::now().into(),
         etag: mem::take(&mut response.etag),
+        title,
         total_results: page_info.total_results,
         items: Vec::with_capacity(page_info.total_results as usize),
     };
@@ -254,6 +259,25 @@ async fn get_playlist_reponse(
     if let Some(page) = page {
         req = req.query(&[("pageToken", page)]);
     }
+    send_api(auth, req).await
+}
+
+/// Auto playlists like "LM" (liked music) are not returned by the playlists endpoint.
+async fn get_playlist_title(
+    auth: &AuthData,
+    playlist_id: &YoutubePlaylistId,
+) -> Result<Option<String>, YTError> {
+    let req = CLIENT
+        .get("https://www.googleapis.com/youtube/v3/playlists")
+        .query(&[("part", "snippet"), ("id", playlist_id.as_ref())]);
+    let mut response: YtPlaylistsResponse = send_api(auth, req).await?;
+    Ok(response.items.pop().map(|p| p.snippet.title))
+}
+
+async fn send_api<T: serde::de::DeserializeOwned>(
+    auth: &AuthData,
+    req: reqwest::RequestBuilder,
+) -> Result<T, YTError> {
     let response = req
         .header("Authorization", format!("Bearer {}", auth.access_token))
         .send()
@@ -296,6 +320,21 @@ fn drain_to(items: &mut Vec<PlaylistItem>, response: YtPlaylistItemsResponse) {
             position: index as u32,
         });
     }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct YtPlaylistsResponse {
+    pub items: Vec<YtPlaylist>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct YtPlaylist {
+    pub snippet: YtPlaylistSnippet,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct YtPlaylistSnippet {
+    pub title: String,
 }
 
 #[derive(Debug, Deserialize)]

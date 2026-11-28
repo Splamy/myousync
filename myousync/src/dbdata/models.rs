@@ -148,6 +148,7 @@ pub struct Playlist {
     pub etag: String,
     pub total_results: u32,
     pub fetch_time: SqlSystemTime,
+    pub title: Option<String>,
     pub items: Vec<PlaylistItem>,
 }
 

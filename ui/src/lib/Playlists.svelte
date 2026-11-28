@@ -31,6 +31,7 @@
 		saved: PlaylistConfig;
 		edit: PlaylistConfig;
 		sync: PlaylistSyncStatus[];
+		title?: string | null;
 		error?: string;
 	}
 
@@ -90,7 +91,7 @@
 			rows = list
 				.sort((a, b) => a.playlist_id.localeCompare(b.playlist_id))
 				.map((c) => {
-					const row = toRow(c, c.playlist_id, c.sync);
+					const row = { ...toRow(c, c.playlist_id, c.sync), title: c.title };
 					const old = prev.get(row.original_id);
 					if (old && isDirty(old)) {
 						row.edit = old.edit;
@@ -172,6 +173,9 @@
 
 	{#each rows as row (row.original_id)}
 		<Card class="p-4">
+			{#if row.title}
+				<h3 class="text-sm font-semibold text-surface-content/70 pb-2">{row.title}</h3>
+			{/if}
 			<div class="flex gap-4 items-center flex-wrap">
 				{@render fields(row)}
 				<Button

@@ -126,6 +126,7 @@ async fn run_server(s: &MsState) {
             axum::routing::post({
                 async move || {
                     MsState::trigger_sync();
+                    MsState::trigger_jellyfin_sync();
                 }
             })
             .layer(cors_layer.clone())
@@ -270,7 +271,12 @@ async fn run_server(s: &MsState) {
                             .into_iter()
                             .partition(|s| s.playlist_id == config.playlist_id);
                         status = rest;
-                        PlaylistInfo { config, sync }
+                        let title = dbdata::DB.get_playlist_title(&config.playlist_id);
+                        PlaylistInfo {
+                            config,
+                            title,
+                            sync,
+                        }
                     })
                     .collect();
                 Json(lists)
@@ -320,6 +326,7 @@ async fn run_server(s: &MsState) {
 struct PlaylistInfo {
     #[serde(flatten)]
     config: PlaylistConfig,
+    title: Option<String>,
     sync: Vec<dbdata::PlaylistSyncStatus>,
 }
 

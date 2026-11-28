@@ -67,5 +67,7 @@ export interface PlaylistSyncStatus {
 }
 
 export interface PlaylistInfo extends PlaylistConfig {
+	/** YouTube playlist name, known after the first sync */
+	title?: string | null;
 	sync: PlaylistSyncStatus[];
 }

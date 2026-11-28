@@ -28,7 +28,7 @@
 	import AuthForm from "$lib/AuthForm.svelte";
 	import Playlists from "$lib/Playlists.svelte";
 	import { AUTH } from "$lib/auth";
-	import { mdiClose } from "@mdi/js";
+	import { mdiClose, mdiSync } from "@mdi/js";
 
 	AUTH.init();
 
@@ -199,6 +199,19 @@
 		};
 	}
 
+	let syncing = $state(false);
+	async function triggerSync() {
+		syncing = true;
+		try {
+			await fetch(`${API_URL}/trigger_sync`, {
+				method: "POST",
+				headers: { Authorization: `Bearer ${$jwt}` },
+			});
+		} finally {
+			syncing = false;
+		}
+	}
+
 	function reindexAllInView() {
 		let ids = sorted_videos.map((v) => v.video_id);
 		fetch(`${API_URL}/reindex`, {
@@ -310,6 +323,15 @@
 					</div>
 				</Dialog>
 			</Toggle>
+		</div>
+		<div class="pt-4 pl-4 grid gap-3" class:hidden={page !== "playlists"}>
+			<Button
+				on:click={triggerSync}
+				loading={syncing}
+				icon={mdiSync}
+				variant="fill"
+				color="primary">Sync now</Button
+			>
 		</div>
 	</svelte:fragment>
 

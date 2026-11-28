@@ -15,7 +15,7 @@ pub use models::*;
 pub use sql_system_time::SqlSystemTime;
 
 pub static DB: LazyLock<DbState> = LazyLock::new(|| DbState::new());
-const DB_VERSION: u32 = 3;
+const DB_VERSION: u32 = 4;
 
 pub struct DbState {
     conn: Mutex<Connection>,
@@ -59,7 +59,8 @@ impl DbState {
                 playlist_id TEXT PRIMARY KEY NOT NULL,
                 etag TEXT NOT NULL,
                 total_results INTEGER NOT NULL,
-                fetch_time INTEGER NOT NULL
+                fetch_time INTEGER NOT NULL,
+                title TEXT DEFAULT NULL
             );
             CREATE TABLE IF NOT EXISTS playlist_items (
                 playlist_id TEXT NOT NULL,
@@ -149,6 +150,13 @@ impl DbState {
                 "ALTER TABLE playlist_items DROP COLUMN jelly_status",
                 "ALTER TABLE status DROP COLUMN jelly_id",
             ]);
+            Self::set_key_with_con(con, "version", &new_ver.to_string());
+        }
+
+        if new_ver == 3 {
+            new_ver = 4;
+            let con = &state.conn.lock().unwrap();
+            con.run("ALTER TABLE playlists ADD COLUMN title TEXT DEFAULT NULL");
             Self::set_key_with_con(con, "version", &new_ver.to_string());
         }
 
@@ -287,7 +295,7 @@ impl DbState {
         let conn = self.conn.lock().unwrap();
         let mut playlist = conn
             .query_row(
-                "SELECT playlist_id, etag, total_results, fetch_time FROM playlists WHERE playlist_id = ?1",
+                "SELECT playlist_id, etag, total_results, fetch_time, title FROM playlists WHERE playlist_id = ?1",
                 [playlist_id],
                 |row| {
                     Ok(Playlist {
@@ -295,6 +303,7 @@ impl DbState {
                         etag: row.get(1)?,
                         total_results: row.get(2)?,
                         fetch_time: row.get(3)?,
+                        title: row.get(4)?,
                         items: vec![],
                     })
                 },
@@ -324,6 +333,14 @@ impl DbState {
         Some(playlist)
     }
 
+    pub fn get_playlist_title(&self, playlist_id: &YoutubePlaylistId) -> Option<String> {
+        self.single::<Option<String>, _>(
+            "SELECT title FROM playlists WHERE playlist_id = ?1",
+            (playlist_id,),
+        )
+        .flatten()
+    }
+
     pub fn set_playlist(&self, playlist: &Playlist) {
         let conn = self.conn.lock().unwrap();
         let tx = conn.unchecked_transaction().unwrap();
@@ -339,12 +356,13 @@ impl DbState {
 
         conn
             .execute(
-                "INSERT INTO playlists (playlist_id, etag, total_results, fetch_time) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO playlists (playlist_id, etag, total_results, fetch_time, title) VALUES (?1, ?2, ?3, ?4, ?5)",
                 (
                     &playlist.playlist_id,
                     &playlist.etag,
                     playlist.total_results,
                     playlist.fetch_time,
+                    &playlist.title,
                 ),
             )
             .unwrap();
@@ -741,6 +759,7 @@ mod test {
             etag: String::new(),
             total_results: 0,
             fetch_time: SqlSystemTime::now(),
+            title: None,
             items,
         };
         let ids = |db: &DbState| {
@@ -760,6 +779,43 @@ mod test {
         // Duplicate video in one playlist keeps the first position.
         db.set_playlist(&playlist(vec![item("c", 0), item("d", 1), item("c", 2)]));
         assert_eq!(ids(&db), ["c", "d"]);
+    }
+
+    #[test]
+    fn test_playlist_title_after_migration() {
+        let path = std::env::temp_dir().join(format!("myousync-test-{}.db", std::process::id()));
+        _ = std::fs::remove_file(&path);
+        // A version 3 database, before playlists had a title.
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE playlists (playlist_id TEXT PRIMARY KEY NOT NULL, etag TEXT NOT NULL,
+                    total_results INTEGER NOT NULL, fetch_time INTEGER NOT NULL);
+                 CREATE TABLE kvp (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL,
+                    last_update INTEGER NOT NULL);
+                 INSERT INTO kvp VALUES ('version', '3', 0);",
+            )
+            .unwrap();
+
+        let db = DbState::new_at(path.to_str().unwrap());
+        let id: YoutubePlaylistId = "pl".to_string().into();
+        assert_eq!(db.get_playlist_title(&id), None);
+        db.set_playlist(&Playlist {
+            playlist_id: id.clone(),
+            etag: String::new(),
+            total_results: 0,
+            fetch_time: SqlSystemTime::now(),
+            title: Some("My Mix".into()),
+            items: vec![],
+        });
+        assert_eq!(db.get_playlist_title(&id).as_deref(), Some("My Mix"));
+        assert_eq!(
+            db.try_get_playlist(&id).unwrap().title.as_deref(),
+            Some("My Mix")
+        );
+
+        drop(db);
+        _ = std::fs::remove_file(&path);
     }
 
     #[test]

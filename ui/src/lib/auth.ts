@@ -1,4 +1,4 @@
-import { derived, Readable, Writable, writable } from 'svelte/store';
+import { derived, type Readable, type Writable, writable } from 'svelte/store';
 import { API_URL } from './defs';
 
 class Auth {
