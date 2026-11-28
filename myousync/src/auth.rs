@@ -49,20 +49,10 @@ pub async fn sign_in(
 ) -> Result<impl IntoResponse, AuthError> {
     info!("Got login request for {}", &user_data.username);
 
-    let user = dbdata::DB
-        .get_user(&user_data.username)
-        // User not found, return unauthorized status
-        .ok_or_else(|| AuthError {
-            message: "User not found".to_string(),
-            status_code: StatusCode::UNAUTHORIZED,
-        })?;
-
-    if verify_password(&user.password, &user_data.password) {
-        return Err(AuthError {
-            message: "Invalid password".to_string(),
-            status_code: StatusCode::UNAUTHORIZED,
-        });
-    }
+    let user = check_credentials(
+        dbdata::DB.get_user(&user_data.username),
+        &user_data.password,
+    )?;
     let token = encode_jwt(user.username)
         // Handle JWT encoding errors
         .map_err(|_| AuthError {
@@ -70,6 +60,24 @@ pub async fn sign_in(
             status_code: StatusCode::INTERNAL_SERVER_ERROR,
         })?;
     Ok(Json(token))
+}
+
+fn check_credentials(
+    user: Option<dbdata::UserData>,
+    password: &str,
+) -> Result<dbdata::UserData, AuthError> {
+    let user = user.ok_or_else(|| AuthError {
+        message: "User not found".to_string(),
+        status_code: StatusCode::UNAUTHORIZED,
+    })?;
+
+    if !verify_password(&user.password, password) {
+        return Err(AuthError {
+            message: "Invalid password".to_string(),
+            status_code: StatusCode::UNAUTHORIZED,
+        });
+    }
+    Ok(user)
 }
 
 pub fn encode_jwt(email: String) -> Result<String, StatusCode> {
@@ -171,5 +179,32 @@ impl IntoResponse for AuthError {
         }));
 
         (self.status_code, body).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn user(password: &str) -> Option<dbdata::UserData> {
+        Some(dbdata::UserData {
+            username: "alice".into(),
+            password: hash_password(password),
+        })
+    }
+
+    #[test]
+    fn login_accepts_correct_password() {
+        assert!(check_credentials(user("secret"), "secret").is_ok());
+    }
+
+    #[test]
+    fn login_rejects_wrong_password() {
+        assert!(check_credentials(user("secret"), "wrong").is_err());
+    }
+
+    #[test]
+    fn login_rejects_unknown_user() {
+        assert!(check_credentials(None, "secret").is_err());
     }
 }
