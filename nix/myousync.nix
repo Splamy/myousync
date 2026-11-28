@@ -257,7 +257,7 @@ in {
         Group = cfg.group;
         WorkingDirectory = cfg.dataDir;
         # ExecStart = "${getExe cfg.package}";
-        ExecStart = "${getExe cfg.package} ${configFile}";
+        ExecStart = "${getExe cfg.package} run ${configFile}";
         Restart = "on-failure";
         TimeoutSec = 15;
         EnvironmentFile = lib.mkIf (cfg.environmentFile != null) cfg.environmentFile;
