@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use log::{debug, error, info, warn};
+use log::{debug, error, warn};
 
 use crate::{
     MsJellyfinRewrite, MsState,
@@ -40,13 +40,14 @@ pub async fn sync<T: PlaylistTarget>(s: &MsState, t: &T, rewrite: Option<&MsJell
     let library = match t.library().await {
         Ok(library) => library,
         Err(err) => {
-            error!("{}: failed to fetch library: {err}", T::NAME);
+            error!("{}: failed to fetch library: {err:#}", T::NAME);
+            record_all::<T>(&format!("Failed to fetch library: {err:#}"));
             return;
         }
     };
 
     // Compute everything up front so the file cache lock is not held across awaits.
-    let desired: Vec<(PlaylistConfig, String, Vec<String>)> = {
+    let desired: Vec<(PlaylistConfig, String, Vec<String>, usize)> = {
         let mut cache = s.file_cache.lock().unwrap();
         musicfiles::rebuild_cache(s, &mut cache);
         lists
@@ -57,26 +58,50 @@ pub async fn sync<T: PlaylistTarget>(s: &MsState, t: &T, rewrite: Option<&MsJell
                     .map(|p| p.items)
                     .unwrap_or_default();
                 let ids = desired_ids(&items, &cache.lookup, &library, rewrite);
-                (conf, target_id, ids)
+                (conf, target_id, ids, items.len())
             })
             .collect()
     };
 
-    for (conf, target_id, desired) in desired {
-        match sync_playlist(t, &target_id, &desired).await {
-            Ok(Synced::Unchanged) => debug!("{}: playlist {} unchanged", T::NAME, conf.playlist_id),
-            Ok(Synced::Updated) => info!(
-                "{}: updated playlist {target_id} from {} ({} items)",
-                T::NAME,
-                conf.playlist_id,
-                desired.len()
+    for (conf, target_id, desired, total) in desired {
+        let res = sync_playlist(t, &target_id, &desired).await;
+        let (ok, message) = match &res {
+            Ok(Synced::Unchanged) => (
+                true,
+                format!("Up to date: {} of {total} videos", desired.len()),
             ),
-            Ok(Synced::SkippedEmpty) => warn!(
-                "{}: no items of {} found on server, not clearing playlist {target_id}",
+            Ok(Synced::Updated) => (
+                true,
+                format!("Updated: {} of {total} videos", desired.len()),
+            ),
+            Ok(Synced::SkippedEmpty) => (
+                false,
+                format!("None of the {total} videos found on server, playlist left untouched"),
+            ),
+            Err(err) => (false, format!("{err:#}")),
+        };
+        if ok {
+            debug!(
+                "{}: {} -> {target_id}: {message}",
                 T::NAME,
                 conf.playlist_id
-            ),
-            Err(err) => error!("{}: failed to sync playlist {target_id}: {err}", T::NAME),
+            );
+        } else {
+            warn!(
+                "{}: {} -> {target_id}: {message}",
+                T::NAME,
+                conf.playlist_id
+            );
+        }
+        DB.set_playlist_sync_status(&conf.playlist_id, T::NAME, ok, &message);
+    }
+}
+
+/// Marks every playlist synced to `T` as failed, e.g. when the server is unreachable.
+pub fn record_all<T: PlaylistTarget>(message: &str) {
+    for conf in DB.get_playlist_config().iter().filter(|c| c.enabled) {
+        if T::target_playlist(conf).is_some() {
+            DB.set_playlist_sync_status(&conf.playlist_id, T::NAME, false, message);
         }
     }
 }

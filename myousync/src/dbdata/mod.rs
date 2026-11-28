@@ -47,6 +47,14 @@ impl DbState {
                 jelly_playlist_id TEXT DEFAULT NULL,
                 enabled INTEGER NOT NULL DEFAULT 0
             );
+            CREATE TABLE IF NOT EXISTS playlist_sync_status (
+                playlist_id TEXT NOT NULL,
+                target TEXT NOT NULL,
+                time INTEGER NOT NULL,
+                ok INTEGER NOT NULL,
+                message TEXT NOT NULL,
+                PRIMARY KEY (playlist_id, target)
+            );
             CREATE TABLE IF NOT EXISTS playlists (
                 playlist_id TEXT PRIMARY KEY NOT NULL,
                 etag TEXT NOT NULL,
@@ -216,6 +224,13 @@ impl DbState {
             (old_id,),
         )
         .unwrap();
+        if *old_id != playlist_config.playlist_id {
+            tx.execute(
+                "DELETE FROM playlist_sync_status WHERE playlist_id = ?1",
+                (old_id,),
+            )
+            .unwrap();
+        }
         tx.execute(
             "INSERT INTO playlist_config (playlist_id, jelly_playlist_id, enabled) VALUES (?1, ?2, ?3)
              ON CONFLICT(playlist_id) DO UPDATE SET jelly_playlist_id = ?2, enabled = ?3",
@@ -231,9 +246,37 @@ impl DbState {
 
     pub fn delete_playlist_config(&self, playlist_id: &YoutubePlaylistId) {
         let conn = self.conn.lock().unwrap();
+        let tx = conn.unchecked_transaction().unwrap();
+        for table in ["playlist_config", "playlist_sync_status"] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE playlist_id = ?1"),
+                (playlist_id,),
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+
+    pub fn get_playlist_sync_status(&self) -> Vec<PlaylistSyncStatus> {
+        self.all(
+            "SELECT playlist_id, target, time, ok, message FROM playlist_sync_status",
+            (),
+        )
+    }
+
+    /// Stores the latest sync outcome of a playlist for one sync target (YouTube, Jellyfin, ...).
+    pub fn set_playlist_sync_status(
+        &self,
+        playlist_id: &YoutubePlaylistId,
+        target: &str,
+        ok: bool,
+        message: &str,
+    ) {
+        let conn = self.conn.lock().unwrap();
         conn.execute(
-            "DELETE FROM playlist_config WHERE playlist_id = ?1",
-            (playlist_id,),
+            "INSERT INTO playlist_sync_status (playlist_id, target, time, ok, message) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(playlist_id, target) DO UPDATE SET time = ?3, ok = ?4, message = ?5",
+            (playlist_id, target, SqlSystemTime::now(), ok, message),
         )
         .unwrap();
     }
@@ -340,6 +383,11 @@ impl DbState {
             "SELECT access_token, refresh_token, expires_at FROM authdata",
             [],
         )
+    }
+
+    pub fn delete_auth(&self) {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM authdata", ()).unwrap();
     }
 
     pub fn set_auth(&self, auth: &AuthData) {
@@ -653,10 +701,21 @@ mod test {
         renamed.jelly_playlist_id = Some("j2".into());
         renamed.enabled = false;
         db.rename_playlist_config(&"yt1".to_string().into(), &renamed);
-        assert_eq!(db.get_playlist_config(), [renamed]);
+        assert_eq!(db.get_playlist_config(), std::slice::from_ref(&renamed));
+
+        db.set_playlist_sync_status(&"yt2".to_string().into(), "YouTube", false, "boom");
+        db.rename_playlist_config(&"yt2".to_string().into(), &renamed);
+        let status = db.get_playlist_sync_status();
+        assert_eq!(status.len(), 1, "status kept when id unchanged");
+        assert!(!status[0].ok);
+        assert_eq!(status[0].message, "boom");
+
+        db.set_playlist_sync_status(&"yt2".to_string().into(), "YouTube", true, "fine");
+        assert_eq!(db.get_playlist_sync_status()[0].message, "fine");
 
         db.delete_playlist_config(&"yt2".to_string().into());
         assert!(db.get_playlist_config().is_empty());
+        assert!(db.get_playlist_sync_status().is_empty());
     }
 
     #[test]

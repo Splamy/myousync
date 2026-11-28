@@ -1,9 +1,28 @@
 <script lang="ts">
 	import { onMount } from "svelte";
 	import { get } from "svelte/store";
-	import { Button, Card, Dialog, Switch, TextField, Toggle } from "svelte-ux";
-	import { mdiContentSave, mdiPlus, mdiTrashCan } from "@mdi/js";
-	import { API_URL, type PlaylistConfig } from "./defs";
+	import {
+		Button,
+		Card,
+		Dialog,
+		Notification,
+		Switch,
+		TextField,
+		Toggle,
+	} from "svelte-ux";
+	import {
+		mdiAlertOctagonOutline,
+		mdiCheckCircleOutline,
+		mdiContentSave,
+		mdiPlus,
+		mdiTrashCan,
+	} from "@mdi/js";
+	import {
+		API_URL,
+		type PlaylistConfig,
+		type PlaylistInfo,
+		type PlaylistSyncStatus,
+	} from "./defs";
 	import { AUTH } from "./auth";
 
 	interface Row {
@@ -11,6 +30,7 @@
 		original_id: string;
 		saved: PlaylistConfig;
 		edit: PlaylistConfig;
+		sync: PlaylistSyncStatus[];
 		error?: string;
 	}
 
@@ -24,9 +44,17 @@
 	let newRow: Row = $state(toRow(empty(), ""));
 	let loadError = $state("");
 
-	function toRow(conf: PlaylistConfig, original_id = conf.playlist_id): Row {
-		const norm = { ...conf, jelly_playlist_id: conf.jelly_playlist_id ?? "" };
-		return { original_id, saved: norm, edit: { ...norm } };
+	function toRow(conf: PlaylistConfig, original_id = conf.playlist_id, sync: PlaylistSyncStatus[] = []): Row {
+		const norm: PlaylistConfig = {
+			playlist_id: conf.playlist_id,
+			jelly_playlist_id: conf.jelly_playlist_id ?? "",
+			enabled: conf.enabled,
+		};
+		return { original_id, saved: norm, edit: { ...norm }, sync };
+	}
+
+	function formatTime(unixSecs: number) {
+		return new Date(unixSecs * 1000).toLocaleString();
 	}
 
 	function isDirty(row: Row) {
@@ -56,10 +84,20 @@
 	async function load() {
 		try {
 			const res = await api("/playlists", "GET");
-			const list: PlaylistConfig[] = await res.json();
+			const list: PlaylistInfo[] = await res.json();
+			// Polling must not throw away edits the user hasn't saved yet.
+			const prev = new Map(rows.map((r) => [r.original_id, r]));
 			rows = list
 				.sort((a, b) => a.playlist_id.localeCompare(b.playlist_id))
-				.map((c) => toRow(c));
+				.map((c) => {
+					const row = toRow(c, c.playlist_id, c.sync);
+					const old = prev.get(row.original_id);
+					if (old && isDirty(old)) {
+						row.edit = old.edit;
+						row.error = old.error;
+					}
+					return row;
+				});
 			loadError = "";
 		} catch (e) {
 			loadError = `Failed to load playlists: ${e}`;
@@ -100,7 +138,12 @@
 		}
 	}
 
-	onMount(load);
+	onMount(() => {
+		load();
+		// Sync results arrive in the background, e.g. a few seconds after saving.
+		const interval = setInterval(load, 5000);
+		return () => clearInterval(interval);
+	});
 </script>
 
 {#snippet fields(row: Row)}
@@ -158,6 +201,21 @@
 			</div>
 			{#if row.error}
 				<div class="text-danger text-sm pt-2">{row.error}</div>
+			{/if}
+			{#if row.sync.length}
+				<div class="grid gap-2 pt-3">
+					{#each row.sync.toSorted((a, b) => a.target.localeCompare(b.target)) as status (status.target)}
+						<Notification
+							title={`${status.target}: ${status.message}`}
+							description={`Last sync ${formatTime(status.time)}`}
+							icon={status.ok ? mdiCheckCircleOutline : mdiAlertOctagonOutline}
+							color={status.ok ? "success" : "danger"}
+							variant={status.ok ? "default" : "fill"}
+						/>
+					{/each}
+				</div>
+			{:else if row.saved.enabled}
+				<div class="text-surface-content/50 text-sm pt-3">Not synced yet.</div>
 			{/if}
 		</Card>
 	{:else}

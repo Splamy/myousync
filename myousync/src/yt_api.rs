@@ -8,7 +8,7 @@ use crate::{
     dbdata::{AuthData, DB, Playlist, PlaylistItem, YoutubePlaylistId},
     net::CLIENT,
 };
-use log::{debug, info};
+use log::{debug, info, warn};
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -16,7 +16,7 @@ const PLAYLISTS_QUICK_CACHE_TIME: Duration = Duration::from_secs(60);
 
 #[derive(Error, Debug)]
 pub enum YTError {
-    #[error("")]
+    #[error("request failed: {0}")]
     ConnectionError(#[from] reqwest::Error),
     #[error("Maximum auth time exceeded")]
     AuthTimeExceeded,
@@ -24,14 +24,16 @@ pub enum YTError {
     AuthRejected,
     #[error("Missing refresh token")]
     MissingRefreshToken,
-    #[error("")]
+    #[error("io error: {0}")]
     IOError(#[from] io::Error),
-    #[error("")]
+    #[error("invalid utf-8: {0}")]
     JsonEncodingErr(#[from] std::string::FromUtf8Error),
-    #[error("")]
+    #[error("unexpected response from YouTube: {0}")]
     JsonDeserializationErr(#[from] serde_json::Error),
-    #[error("unknown data store error")]
-    Unknown,
+    #[error("token refresh failed: {0}")]
+    TokenRefresh(String),
+    #[error("YouTube API error ({0}): {1}")]
+    Api(reqwest::StatusCode, String),
 }
 
 pub async fn get_auth(config: &MsConfig) -> Result<AuthData, YTError> {
@@ -76,8 +78,19 @@ pub async fn get_auth(config: &MsConfig) -> Result<AuthData, YTError> {
 
                 return Ok(new_data);
             }
-            YtTokenResponse::Error(_error) => {
-                return Err(YTError::Unknown);
+            YtTokenResponse::Error(error) if error.error == "invalid_grant" => {
+                // Refresh token was revoked or expired; start a new device login below.
+                warn!(
+                    "YT refresh token rejected ({}), a new login is required",
+                    error.error_description
+                );
+                DB.delete_auth();
+            }
+            YtTokenResponse::Error(error) => {
+                return Err(YTError::TokenRefresh(format!(
+                    "{}: {}",
+                    error.error, error.error_description
+                )));
             }
         }
     }
@@ -167,15 +180,15 @@ pub async fn get_playlist(
     config: &MsConfig,
     playlist_id: &YoutubePlaylistId,
 ) -> Result<Playlist, YTError> {
-    let maybe_cached_playlist = DB.try_get_playlist(playlist_id);
+    let mut maybe_cached_playlist = DB.try_get_playlist(playlist_id);
 
-    if maybe_cached_playlist.as_ref().is_some_and(|p| {
+    if let Some(cached) = maybe_cached_playlist.take_if(|p| {
         SystemTime::now()
             .duration_since(*p.fetch_time)
             .is_ok_and(|f| f < PLAYLISTS_QUICK_CACHE_TIME)
     }) {
-        debug!("Found cached playlist in last 5 minutes");
-        return maybe_cached_playlist.ok_or(YTError::Unknown);
+        debug!("Found cached playlist in last minute");
+        return Ok(cached);
     }
 
     let auth = get_auth(config).await?;
@@ -244,15 +257,28 @@ async fn get_playlist_reponse(
     let response = req
         .header("Authorization", format!("Bearer {}", auth.access_token))
         .send()
-        .await?
-        .text()
         .await?;
+    let status = response.status();
+    let body = response.text().await?;
+    if !status.is_success() {
+        return Err(YTError::Api(status, api_error_message(&body)));
+    }
 
-    Ok(serde_json::from_str(&response)?)
+    Ok(serde_json::from_str(&body)?)
+}
+
+/// Extracts `error.message` from a Google API error body, falling back to the raw body.
+fn api_error_message(body: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| body.to_owned())
 }
 
 fn drain_to(items: &mut Vec<PlaylistItem>, response: YtPlaylistItemsResponse) {
+    let offset = items.len();
     for (index, mut item) in response.items.into_iter().enumerate() {
+        let index = offset + index;
         let artist = if let Some(mut artist) = item.snippet.video_owner_channel_title.take() {
             const STRIP_SUFFIX: &str = " - Topic";
             if artist.ends_with(STRIP_SUFFIX) {
@@ -333,7 +359,7 @@ struct YtTokenResponseSuccess {
 #[derive(Debug, Deserialize)]
 struct YtTokenResponseError {
     pub error: String,
-    #[expect(dead_code)]
+    #[serde(default)]
     pub error_description: String,
 }
 
@@ -344,4 +370,16 @@ struct YtDeviceCodeResponse {
     pub expires_in: u64,
     pub interval: u64,
     pub verification_url: String,
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn api_error_message_prefers_google_message() {
+        let body = r#"{"error":{"code":404,"message":"The playlist identified with the request's <code>playlistId</code> parameter cannot be found."}}"#;
+        assert!(api_error_message(body).starts_with("The playlist identified"));
+        assert_eq!(api_error_message("<html>oops"), "<html>oops");
+    }
 }

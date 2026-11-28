@@ -33,6 +33,7 @@ pub async fn sync_all(s: &MsState) {
         Ok(jelly_ctx) => jelly_ctx,
         Err(err) => {
             error!("Failed to login to jellyfin: {err}");
+            playlist_sync::record_all::<JellyfinContext>(&format!("Login failed: {err}"));
             return;
         }
     };

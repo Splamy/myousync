@@ -56,3 +56,16 @@ export interface PlaylistConfig {
 	jelly_playlist_id?: string | null;
 	enabled: boolean;
 }
+
+export interface PlaylistSyncStatus {
+	/** "YouTube", "Jellyfin", ... */
+	target: string;
+	/** Unix seconds */
+	time: number;
+	ok: boolean;
+	message: string;
+}
+
+export interface PlaylistInfo extends PlaylistConfig {
+	sync: PlaylistSyncStatus[];
+}

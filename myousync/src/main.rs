@@ -49,7 +49,7 @@ use log::{debug, error, info, warn};
 use minicli::{CliResult, process_args};
 use musicfiles::MetadataTags;
 use reqwest::Method;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::Sender;
 use tower_http::{
     cors::CorsLayer,
@@ -260,9 +260,23 @@ async fn run_server(s: &MsState) {
         )
         .route(
             "/playlists",
-            axum::routing::get(async || Json(dbdata::DB.get_playlist_config()))
-                .layer(cors_layer.clone())
-                .layer(middleware::from_fn(auth::auth)),
+            axum::routing::get(async || {
+                let mut status = dbdata::DB.get_playlist_sync_status();
+                let lists: Vec<PlaylistInfo> = dbdata::DB
+                    .get_playlist_config()
+                    .into_iter()
+                    .map(|config| {
+                        let (sync, rest) = std::mem::take(&mut status)
+                            .into_iter()
+                            .partition(|s| s.playlist_id == config.playlist_id);
+                        status = rest;
+                        PlaylistInfo { config, sync }
+                    })
+                    .collect();
+                Json(lists)
+            })
+            .layer(cors_layer.clone())
+            .layer(middleware::from_fn(auth::auth)),
         )
         .route(
             "/playlists/{playlist}",
@@ -300,6 +314,13 @@ async fn run_server(s: &MsState) {
             .replace("0.0.0.0", "localhost")
     );
     axum::serve(listener, app).await.unwrap();
+}
+
+#[derive(Serialize)]
+struct PlaylistInfo {
+    #[serde(flatten)]
+    config: PlaylistConfig,
+    sync: Vec<dbdata::PlaylistSyncStatus>,
 }
 
 /// Ids end up in YouTube/Jellyfin URL paths, so only allow plain id characters.
@@ -466,6 +487,12 @@ async fn sync_all(s: &MsState) {
         info!("Syncing {playlist_id}");
         match yt_api::get_playlist(s.config, playlist_id).await {
             Ok(playlist) => {
+                dbdata::DB.set_playlist_sync_status(
+                    playlist_id,
+                    "YouTube",
+                    true,
+                    &format!("Fetched {} videos", playlist.items.len()),
+                );
                 for item in &playlist.items {
                     if all_ids.contains(&item.video_id) {
                         continue;
@@ -485,7 +512,8 @@ async fn sync_all(s: &MsState) {
                 }
             }
             Err(e) => {
-                error!("Error with playlist sync: {e:?}");
+                error!("Error with playlist sync of {playlist_id}: {e}");
+                dbdata::DB.set_playlist_sync_status(playlist_id, "YouTube", false, &e.to_string());
             }
         }
     }

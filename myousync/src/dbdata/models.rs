@@ -133,6 +133,16 @@ impl PlaylistConfig {
     }
 }
 
+/// Last sync outcome of one playlist for one target (`YouTube`, `Jellyfin`, ...).
+#[derive(Debug, Deserialize, Serialize)]
+pub struct PlaylistSyncStatus {
+    pub playlist_id: YoutubePlaylistId,
+    pub target: String,
+    pub time: SqlSystemTime,
+    pub ok: bool,
+    pub message: String,
+}
+
 pub struct Playlist {
     pub playlist_id: YoutubePlaylistId,
     pub etag: String,
