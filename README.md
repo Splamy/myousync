@@ -52,8 +52,9 @@ Playlists are not configured in the file. Add them in the web UI under **Playlis
 
 1. Create a login for the web UI. The database `ytdata.db` lives in the working directory:
    ```sh
-   myousync user add <name> <password>
+   myousync user-add <name>
    ```
+   It reads the password from stdin (type it, or pipe it in). Running it again for an existing user updates the password. `myousync user-list` shows all users, `myousync user-remove <name>` deletes one, and `myousync --help` lists every command.
 2. Start the server with `myousync run myousync.toml`. On the first start, the log shows a Google URL and a code. Open the URL and enter the code to grant YouTube access. You have to do this again if the token is ever revoked.
 3. Open `http://localhost:3001`, log in, and add playlists.
 
@@ -109,7 +110,7 @@ The module supplies `yt-dlp` and the web UI automatically. After the first deplo
 
 ```sh
 # Create a web UI user (run as the service user so the database lands in dataDir)
-sudo -u myousync sh -c 'cd /var/lib/myousync && myousync user add <name> <password>'
+sudo -u myousync sh -c 'cd /var/lib/myousync && myousync user-add <name>'
 
 # Find the YouTube authorization URL and code
 journalctl -u myousync -e

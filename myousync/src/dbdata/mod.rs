@@ -580,10 +580,15 @@ impl DbState {
     pub fn add_user(&self, username: &str, hashed_password: &str) {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO users (username, password) VALUES (?1, ?2)",
+            "INSERT INTO users (username, password) VALUES (?1, ?2)
+             ON CONFLICT(username) DO UPDATE SET password = ?2",
             (username, hashed_password),
         )
         .unwrap();
+    }
+
+    pub fn get_users(&self) -> Vec<UserData> {
+        self.all("SELECT username, password FROM users", ())
     }
 
     pub fn delete_user(&self, username: &str) -> usize {

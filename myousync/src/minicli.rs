@@ -3,60 +3,71 @@ use crate::{
     dbdata::{DB, PlaylistConfig},
 };
 
-pub fn process_args() -> CliResult {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(|a| a.as_ref()).collect();
-    if args.is_empty() {
-        return CliResult::Continue(None);
+xflags::xflags! {
+    cmd myousync {
+        /// Start the server, config from MYOUSYNC_CONFIG_FILE or ./myousync.toml
+        default cmd serve {}
+        /// Start the server with the given config file
+        cmd run { required config: String }
+        /// Add a user or update its password. Reads the password from stdin
+        cmd user-add { required name: String }
+        /// Remove a user
+        cmd user-remove { required name: String }
+        /// List all users
+        cmd user-list {}
+        /// Add a playlist, optionally mirrored to a Jellyfin playlist
+        cmd lists-add { required list_id: String optional jellyfin_id: String }
+        /// Remove a playlist
+        cmd lists-remove { required list_id: String }
+        /// List all playlists
+        cmd lists-list {}
     }
+}
 
-    if let Some((&"user", args)) = args.split_first() {
-        let Some((user, args)) = args.split_first() else {
-            return ret_error("missing <user>");
-        };
-        if let Some((&"add", args)) = args.split_first() {
-            let Some((password, _)) = args.split_first() else {
-                return ret_error("missing <password>");
-            };
+pub fn process_args() -> CliResult {
+    match Myousync::from_env_or_exit().subcommand {
+        MyousyncCmd::Serve(_) => return CliResult::Continue(None),
+        MyousyncCmd::Run(Run { config }) => return CliResult::Continue(Some(config)),
+        MyousyncCmd::UserAdd(UserAdd { name }) => {
+            let mut password = String::new();
+            if let Err(err) = std::io::stdin().read_line(&mut password) {
+                println!("Failed to read password from stdin: {err}");
+                return CliResult::Exit;
+            }
+            let password = password.trim_end_matches(['\r', '\n']);
+            if password.is_empty() {
+                println!("Password must not be empty");
+                return CliResult::Exit;
+            }
 
-            let hashed_pw = auth::hash_password(password);
-            DB.add_user(user, &hashed_pw);
-            println!("user {user} added");
-        } else if let Some((&"remove", _)) = args.split_first() {
-            let delete_count = DB.delete_user(user);
-
-            if delete_count == 0 {
-                println!("Did not found any matching user for {user}");
+            DB.add_user(&name, &auth::hash_password(password));
+            println!("Password set for user {name}");
+        }
+        MyousyncCmd::UserRemove(UserRemove { name }) => {
+            if DB.delete_user(&name) == 0 {
+                println!("Did not find any matching user for {name}");
             } else {
-                println!("Successfully deleted user {user}");
+                println!("Successfully deleted user {name}");
             }
         }
-    } else if let Some((&"run", args)) = args.split_first() {
-        let Some((config_path, _)) = args.split_first() else {
-            return ret_error("missing <config_path>");
-        };
-
-        return CliResult::Continue(Some((*config_path).to_string()));
-    } else if let Some((&"lists", args)) = args.split_first() {
-        if let Some((&"add", args)) = args.split_first() {
-            let Some((playlist_id, _)) = args.split_first() else {
-                return ret_error("missing <list_id>");
-            };
-
-            let mut list_conf = PlaylistConfig::new((*playlist_id).to_string().into());
-            if let Some((jellyfin_playlist, _)) = args.split_first() {
-                list_conf.jelly_playlist_id = Some((*jellyfin_playlist).into());
+        MyousyncCmd::UserList(_) => {
+            for user in DB.get_users() {
+                println!("{}", user.username);
             }
-
+        }
+        MyousyncCmd::ListsAdd(ListsAdd {
+            list_id,
+            jellyfin_id,
+        }) => {
+            let mut list_conf = PlaylistConfig::new(list_id.into());
+            list_conf.jelly_playlist_id = jellyfin_id.map(Into::into);
             DB.add_playlist_config(&list_conf);
-        } else if let Some((&"remove", args)) = args.split_first() {
-            let Some((playlist_id, _)) = args.split_first() else {
-                return ret_error("missing <list_id>");
-            };
-            DB.delete_playlist_config(&(*playlist_id).into());
-        } else if let Some((&"list", _)) = args.split_first() {
-            let lists = DB.get_playlist_config();
-            for list in lists {
+        }
+        MyousyncCmd::ListsRemove(ListsRemove { list_id }) => {
+            DB.delete_playlist_config(&list_id.into());
+        }
+        MyousyncCmd::ListsList(_) => {
+            for list in DB.get_playlist_config() {
                 println!(
                     "{} [{}] Jelly:{}",
                     list.playlist_id,
@@ -65,15 +76,8 @@ pub fn process_args() -> CliResult {
                 );
             }
         }
-    } else {
-        println!("Invalid cli param {args:?}");
     }
 
-    CliResult::Exit
-}
-
-fn ret_error(log: &str) -> CliResult {
-    println!("{log}");
     CliResult::Exit
 }
 
