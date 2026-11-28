@@ -47,19 +47,16 @@ pub async fn get_auth(config: &MsConfig) -> Result<AuthData, YTError> {
 
         debug!("YT Auth is expired, refetching");
 
-        let mut form_data = String::new();
-        form_data.push_str("client_id=");
-        form_data.push_str(&urlencoding::encode(&config.youtube.client_id));
-        form_data.push_str("&client_secret=");
-        form_data.push_str(&urlencoding::encode(&config.youtube.client_secret));
-        form_data.push_str("&refresh_token=");
-        form_data.push_str(&urlencoding::encode(&data.refresh_token));
-        form_data.push_str("&grant_type=refresh_token");
+        let form_data = [
+            ("client_id", config.youtube.client_id.as_str()),
+            ("client_secret", config.youtube.client_secret.as_str()),
+            ("refresh_token", data.refresh_token.as_str()),
+            ("grant_type", "refresh_token"),
+        ];
 
         let response = CLIENT
             .post("https://oauth2.googleapis.com/token")
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(form_data)
+            .form(&form_data)
             .send()
             .await?
             .json::<YtTokenResponse>()
@@ -97,20 +94,16 @@ pub async fn get_auth(config: &MsConfig) -> Result<AuthData, YTError> {
 
     info!("No YT Auth found, fetching");
 
-    let mut form_data = String::new();
-    form_data.push_str("client_id=");
-    form_data.push_str(&urlencoding::encode(&config.youtube.client_id));
-    form_data.push_str("&scope=");
-    form_data.push_str(&urlencoding::encode(
-        "https://www.googleapis.com/auth/youtube",
-    ));
+    let form_data = [
+        ("client_id", config.youtube.client_id.as_str()),
+        ("scope", "https://www.googleapis.com/auth/youtube"),
+    ];
 
-    debug!("form_data: {form_data}");
+    debug!("form_data: {form_data:?}");
 
     let code_response = CLIENT
         .post("https://oauth2.googleapis.com/device/code")
-        .header("Content-Type", "application/x-www-form-urlencoded")
-        .body(form_data)
+        .form(&form_data)
         .send()
         .await?
         .json::<YtDeviceCodeResponse>()
@@ -119,14 +112,12 @@ pub async fn get_auth(config: &MsConfig) -> Result<AuthData, YTError> {
     info!("Please go to: {}", code_response.verification_url);
     info!("Enter code: {}", code_response.user_code);
 
-    let mut form_data = String::new();
-    form_data.push_str("client_id=");
-    form_data.push_str(&urlencoding::encode(&config.youtube.client_id));
-    form_data.push_str("&client_secret=");
-    form_data.push_str(&urlencoding::encode(&config.youtube.client_secret));
-    form_data.push_str("&device_code=");
-    form_data.push_str(&urlencoding::encode(&code_response.device_code));
-    form_data.push_str("&grant_type=urn:ietf:params:oauth:grant-type:device_code");
+    let form_data = [
+        ("client_id", config.youtube.client_id.as_str()),
+        ("client_secret", config.youtube.client_secret.as_str()),
+        ("device_code", code_response.device_code.as_str()),
+        ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+    ];
 
     let timeout = SystemTime::now() + Duration::from_secs(code_response.expires_in);
 
@@ -136,8 +127,7 @@ pub async fn get_auth(config: &MsConfig) -> Result<AuthData, YTError> {
 
         let token_response = CLIENT
             .post("https://oauth2.googleapis.com/token")
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(form_data.clone())
+            .form(&form_data)
             .send()
             .await?
             .json::<YtTokenResponse>()

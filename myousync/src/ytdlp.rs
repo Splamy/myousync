@@ -78,12 +78,12 @@ pub fn try_get_metadata(video_id: &YoutubeVideoId) -> Option<YtDlpResponse> {
 }
 
 pub fn find_local_file(s: &MsState, video_id: &YoutubeVideoId) -> Option<PathBuf> {
-    let mut path = s.config.paths.temp.clone();
-    path.push(format!("{video_id}.*"));
-    glob::glob(path.to_str().unwrap())
-        .unwrap()
-        .next()
-        .and_then(|r| r.ok())
+    let prefix = format!("{video_id}.");
+    std::fs::read_dir(&s.config.paths.temp)
+        .ok()?
+        .filter_map(Result::ok)
+        .find(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .map(|e| e.path())
 }
 
 #[derive(Debug, Deserialize)]

@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 use crate::net::CLIENT;
 use crate::{dbdata, util::limiter::Limiter};
 use log::{debug, error, info};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use regex::Regex;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,13 @@ use thiserror::Error;
 
 static LIMITER: Limiter = Limiter::new(std::time::Duration::from_millis(1500));
 const RATE_LIMIT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Same set as the former `urlencoding` crate: keeps brainz cache keys (the URL) unchanged.
+const URL_ENCODE: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
 static SPLIT_REGEX: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\bft\.?|\bfeat\.?|;|&").unwrap());
 
@@ -239,8 +247,12 @@ impl QTerm {
     pub fn to_query_part(&self, name: &str) -> Option<String> {
         match self {
             Self::None => None,
-            Self::Exact(s) => Some(format!("{}:\"{}\"", name, urlencoding::encode(s))),
-            Self::Fuzzy(s) => Some(format!("{}:{}", name, urlencoding::encode(s))),
+            Self::Exact(s) => Some(format!(
+                "{}:\"{}\"",
+                name,
+                utf8_percent_encode(s, URL_ENCODE)
+            )),
+            Self::Fuzzy(s) => Some(format!("{}:{}", name, utf8_percent_encode(s, URL_ENCODE))),
         }
     }
 
@@ -298,4 +310,15 @@ struct Release {
     #[expect(dead_code)]
     pub date: Option<String>,
     //media: Vec<Media>,
+}
+
+#[cfg(test)]
+mod url_encode_tests {
+    use super::*;
+
+    #[test]
+    fn matches_urlencoding() {
+        let s = utf8_percent_encode("a b\"c:ä-_.~/&", URL_ENCODE).to_string();
+        assert_eq!(s, "a%20b%22c%3A%C3%A4-_.~%2F%26");
+    }
 }

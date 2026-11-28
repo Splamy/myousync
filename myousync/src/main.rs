@@ -44,7 +44,6 @@ use axum::{
 };
 use brainz::{BrainzMetadata, BrainzMultiSearch};
 use dbdata::{FetchStatus, PlaylistConfig, VideoStatus, YoutubePlaylistId, YoutubeVideoId};
-use duration_str::deserialize_duration;
 use log::{debug, error, info, warn};
 use minicli::{CliResult, process_args};
 use musicfiles::MetadataTags;
@@ -56,6 +55,7 @@ use tower_http::{
     services::{ServeDir, ServeFile},
 };
 use util::limiter::Limiter;
+use util::time::deserialize_duration;
 use ytdlp::YtDlpResponse;
 
 static NOTIFY_MUSIC_UPDATE: LazyLock<Sender<String>> =
@@ -69,7 +69,20 @@ static TRIGGER_JELLYFIN_SYNC: LazyLock<Sender<()>> =
 
 #[tokio::main]
 async fn main() {
-    colog::init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+        .format(|buf, r| {
+            use std::io::Write;
+            let style = buf.default_level_style(r.level());
+            let token = match r.level() {
+                log::Level::Error => "E",
+                log::Level::Warn => "W",
+                log::Level::Info => "*",
+                log::Level::Debug => "D",
+                log::Level::Trace => "T",
+            };
+            writeln!(buf, "[{style}{token}{style:#}] {}", r.args())
+        })
+        .init();
 
     let config_path_opt = match process_args() {
         CliResult::Exit => return,

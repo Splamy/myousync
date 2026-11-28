@@ -6,7 +6,6 @@ use crate::{
     net::CLIENT,
     playlist_sync::{self, PlaylistTarget},
 };
-use gethostname::gethostname;
 use log::{debug, error};
 use rand::distr::{Alphanumeric, SampleString};
 use reqwest::StatusCode;
@@ -205,9 +204,11 @@ impl JellyfinContext<'_> {
 }
 
 fn get_auth_header(auth_data: Option<&JellyfinAuthResponse>) -> String {
-    let hostname = gethostname()
-        .into_string()
-        .unwrap_or_else(|_| "GenericMyousyncDevice".to_string());
+    // shortcut: Linux-only, use the gethostname crate if non-Linux builds are needed
+    let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").map_or_else(
+        |_| "GenericMyousyncDevice".to_string(),
+        |h| h.trim().to_string(),
+    );
 
     let device_id = DB.get_key(JELLY_DEVICE_ID).unwrap_or_else(|| {
         let device_id = Alphanumeric.sample_string(&mut rand::rng(), 32);
