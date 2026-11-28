@@ -15,27 +15,30 @@ with lib; let
     lib.recursiveUpdate
     (
       lib.filterAttrsRecursive (n: v: v != null) {
-        scrape = {
-          playlists = cfg.playlists;
-          yt_dlp = yt-dlp;
-        };
+        scrape =
+          cfg.scrape
+          // {
+            yt_dlp = yt-dlp;
+          };
         web = {
           port = cfg.port;
           path = ui-default.outPath;
         };
-        paths = {
-          music =
-            if cfg.paths.music != null
-            then cfg.paths.music
-            else "${cfg.dataDir}/music";
-          temp =
-            if cfg.paths.temp != null
-            then cfg.paths.temp
-            else "${cfg.dataDir}/temp";
+        paths =
+          cfg.paths
+          // {
+            music =
+              if cfg.paths.music != null
+              then cfg.paths.music
+              else "${cfg.dataDir}/music";
+            temp =
+              if cfg.paths.temp != null
+              then cfg.paths.temp
+              else "${cfg.dataDir}/temp";
 
-          file_permissions = cfg.filePermissions;
-          dir_permissions = cfg.dirPermissions;
-        };
+            file_permissions = cfg.filePermissions;
+            dir_permissions = cfg.dirPermissions;
+          };
         youtube = {};
         jellyfin = cfg.jellyfin;
       }
@@ -120,10 +123,50 @@ in {
           description = "The folder where songs will be downloaded to and held until tagged.";
           default = null;
         };
+        options.migrate = mkOption {
+          type = types.nullOr types.path;
+          description = "An additional folder searched for already downloaded songs (matched by their `youtube_id` tag), e.g. an older library.";
+          default = null;
+        };
       };
       default = {};
       description = ''
         Paths used by myousync
+      '';
+    };
+
+    scrape = mkOption {
+      type = types.submodule {
+        freeformType = settingsFormat.type;
+        options.yt_dlp_rate = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          example = "10s";
+          description = "Minimum wait between yt-dlp downloads. Default `10s`.";
+        };
+        options.cleanup_tag_rate = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          example = "1h";
+          description = "Interval for retrying unprocessed songs. Default `1h`.";
+        };
+        options.playlist_sync_rate = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          example = "5m";
+          description = "Interval for fetching the YouTube playlists. Default `5m`.";
+        };
+        options.jellyfin_sync_rate = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          example = "10m";
+          description = "Interval for syncing playlists to Jellyfin. Default `10m`.";
+        };
+      };
+      default = {};
+      description = ''
+        Sync intervals. Values are durations like `30s`, `5m` or `1h`.
+        Playlists themselves are managed in the web ui.
       '';
     };
 
@@ -146,7 +189,7 @@ in {
     };
 
     jellyfin = mkOption {
-      type = types.nullOr types.submodule {
+      type = types.nullOr (types.submodule {
         freeformType = settingsFormat.type;
         options.server = mkOption {
           type = types.str;
@@ -167,7 +210,26 @@ in {
           type = types.str;
           description = "The music or parent collection to search for added audio files";
         };
-      };
+        options.rewrite_path = mkOption {
+          type = types.nullOr (types.submodule {
+            options.from = mkOption {
+              type = types.str;
+              description = "Path prefix as seen by myousync.";
+              example = "/var/lib/myousync/music/";
+            };
+            options.to = mkOption {
+              type = types.str;
+              description = "The same path prefix as seen by Jellyfin.";
+              example = "/media/music/";
+            };
+          });
+          default = null;
+          description = ''
+            Rewrites local file paths to the paths Jellyfin sees,
+            needed when Jellyfin mounts the music folder at a different location.
+          '';
+        };
+      });
       default = null;
       description = ''
         Syncronization to jellyfin
