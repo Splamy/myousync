@@ -598,8 +598,8 @@ async fn sync_playlist_item(s: &MsState, video_id: &YoutubeVideoId) -> anyhow::R
 
     let mut cache = s.file_cache.lock().unwrap();
 
-    let file =
-        find_file(s, &status.video_id, &mut cache).ok_or_else(|| anyhow!("No file found"))?;
+    let file = find_file(s, &status.video_id, &mut cache)
+        .ok_or_else(|| anyhow!("No file found for {}", status.video_id))?;
 
     let tags = MetadataTags {
         youtube_id: status.video_id.clone(),

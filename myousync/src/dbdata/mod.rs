@@ -516,9 +516,9 @@ impl DbState {
         conn
             .execute(
                 "INSERT INTO status (video_id, last_update, fetch_time, fetch_status, last_query, last_result, override_query, override_result, last_error)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 VALUES (?1, ?2, COALESCE(?3, 0), ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(video_id)
-                 DO UPDATE SET last_update = ?2, fetch_time = ?3, fetch_status = ?4, last_query = ?5, last_result = ?6, override_query = ?7, override_result = ?8, last_error = ?9",
+                 DO UPDATE SET last_update = ?2, fetch_time = COALESCE(?3, fetch_time), fetch_status = ?4, last_query = ?5, last_result = ?6, override_query = ?7, override_result = ?8, last_error = ?9",
                 (
                     &status.video_id,
                     status.last_update,
@@ -760,6 +760,27 @@ mod test {
         // Duplicate video in one playlist keeps the first position.
         db.set_playlist(&playlist(vec![item("c", 0), item("d", 1), item("c", 2)]));
         assert_eq!(ids(&db), ["c", "d"]);
+    }
+
+    #[test]
+    fn test_set_status_without_fetch_time() {
+        let db = DbState::new_at(":memory:");
+        let id: YoutubeVideoId = "vid".to_string().into();
+        // A freshly synced video has no fetch_time yet; the column is NOT NULL.
+        let mut status = VideoStatus::new(id.clone());
+        status.update_now();
+        db.set_full_track_status(&status);
+
+        let mut status = db.get_video(&id).unwrap();
+        status.fetch_time = Some(SqlSystemTime::now());
+        db.set_full_track_status(&status);
+        let fetched = db.get_video(&id).unwrap().fetch_time.map(|t| *t);
+        assert!(fetched.is_some_and(|t| t > std::time::UNIX_EPOCH));
+
+        // Saving again without a fetch_time keeps the stored one.
+        status.fetch_time = None;
+        db.set_full_track_status(&status);
+        assert_eq!(db.get_video(&id).unwrap().fetch_time.map(|t| *t), fetched);
     }
 
     #[test]
