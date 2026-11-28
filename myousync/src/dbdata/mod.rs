@@ -328,11 +328,14 @@ impl DbState {
         let conn = self.conn.lock().unwrap();
         let tx = conn.unchecked_transaction().unwrap();
 
-        conn.execute(
-            "DELETE FROM playlists WHERE playlist_id = ?1",
-            (&playlist.playlist_id,),
-        )
-        .unwrap();
+        // foreign_keys is off, so ON DELETE CASCADE does not run; clear the items explicitly.
+        for table in ["playlist_items", "playlists"] {
+            conn.execute(
+                &format!("DELETE FROM {table} WHERE playlist_id = ?1"),
+                (&playlist.playlist_id,),
+            )
+            .unwrap();
+        }
 
         conn
             .execute(
@@ -347,7 +350,8 @@ impl DbState {
             .unwrap();
 
         let mut stmt = conn.prepare(
-            "INSERT INTO playlist_items (playlist_id, video_id, title, artist, position) VALUES (?1, ?2, ?3, ?4, ?5)").unwrap();
+            // A YouTube playlist can contain a video twice; keep its first position.
+            "INSERT OR IGNORE INTO playlist_items (playlist_id, video_id, title, artist, position) VALUES (?1, ?2, ?3, ?4, ?5)").unwrap();
 
         for item in &playlist.items {
             stmt.execute((
@@ -716,6 +720,41 @@ mod test {
         db.delete_playlist_config(&"yt2".to_string().into());
         assert!(db.get_playlist_config().is_empty());
         assert!(db.get_playlist_sync_status().is_empty());
+    }
+
+    #[test]
+    fn test_set_playlist_replaces_items() {
+        let db = DbState::new_at(":memory:");
+        let item = |id: &str, position| PlaylistItem {
+            video_id: id.to_string().into(),
+            title: String::new(),
+            artist: String::new(),
+            position,
+        };
+        let playlist = |items| Playlist {
+            playlist_id: "pl".to_string().into(),
+            etag: String::new(),
+            total_results: 0,
+            fetch_time: SqlSystemTime::now(),
+            items,
+        };
+        let ids = |db: &DbState| {
+            let mut items = db.try_get_playlist(&"pl".to_string().into()).unwrap().items;
+            items.sort_by_key(|i| i.position);
+            items
+                .into_iter()
+                .map(|i| i.video_id.as_ref().to_owned())
+                .collect::<Vec<_>>()
+        };
+
+        db.set_playlist(&playlist(vec![item("a", 0), item("b", 1)]));
+        // Refetch with an overlapping item and a removal used to hit the UNIQUE constraint.
+        db.set_playlist(&playlist(vec![item("b", 0), item("c", 1)]));
+        assert_eq!(ids(&db), ["b", "c"]);
+
+        // Duplicate video in one playlist keeps the first position.
+        db.set_playlist(&playlist(vec![item("c", 0), item("d", 1), item("c", 2)]));
+        assert_eq!(ids(&db), ["c", "d"]);
     }
 
     #[test]
